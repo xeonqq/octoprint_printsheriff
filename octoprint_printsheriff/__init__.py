@@ -24,18 +24,6 @@ from .ntfy_notifier import send_ntfy_notification
 from .server_client import InferenceServerClient
 from .upload_policy import should_upload
 
-try:
-    from .preprocessing import preprocess_rgb_bytes
-except ImportError as exc:
-    # pip cannot install system packages, so surface a clear fix instead of numpy's raw traceback.
-    raise ImportError(
-        "OctoPrint-PrintSheriff could not import numpy. On Raspberry Pi/OctoPi this is usually "
-        "a missing system OpenBLAS library. Install it and restart OctoPrint:\n"
-        "  sudo apt-get update && sudo apt-get install -y libopenblas0-pthread\n"
-        f"Original error: {exc}"
-    ) from exc
-
-
 MODE_SERVER = "server"
 MODE_LOCAL = "local"
 DEFAULT_SERVER_URL = "https://api.printsheriff.com"
@@ -51,6 +39,26 @@ LAST_EXTRUSION_CAPTURE_MIN_INTERVAL_SECONDS = 3.0
 
 # A G0/G1/G2/G3 line that is actually depositing filament, e.g. "G1 X10 Y20 E1.234 F1500".
 _EXTRUSION_MOVE_RE = re.compile(r"\bE-?[0-9]*\.?[0-9]+")
+
+# pip cannot install system packages, so surface a clear fix instead of numpy's raw traceback.
+_NUMPY_IMPORT_HINT = (
+    "Could not import numpy. On Raspberry Pi/OctoPi this is usually a missing system "
+    "OpenBLAS library. Install it and restart OctoPrint:\n"
+    "  sudo apt-get update && sudo apt-get install -y libopenblas0-pthread"
+)
+
+
+def _numpy_import_message(exc):
+    """Return the OpenBLAS install hint for a failed numpy import."""
+    return "{0}\nOriginal error: {1}".format(_NUMPY_IMPORT_HINT, exc)
+
+
+def _local_import_message(exc):
+    """Explain a failed local-inference import without taking down the whole plugin."""
+    text = str(exc).lower()
+    if "numpy" in text or "openblas" in text:
+        return _numpy_import_message(exc)
+    return "Could not import local inference dependencies: {0}".format(exc)
 
 
 class PrintSheriffPlugin(
@@ -341,6 +349,11 @@ class PrintSheriffPlugin(
                     sync.model_path, self._settings.get_int(["tflite_num_threads"])
                 )
                 inference_ms = self._measure_inference_ms(self._runner)
+            except ImportError as error:
+                self._runner = None
+                self._logger.error("Could not import local inference dependencies: %s", error)
+                self._mark_model_unavailable(_local_import_message(error))
+                return
             except Exception as error:
                 self._runner = None
                 self._logger.error("Could not load the local TFLite model: %s", error, exc_info=True)
@@ -567,6 +580,15 @@ class PrintSheriffPlugin(
         with self._model_lock:
             runner = self._runner
         if runner is None:
+            return None, None
+
+        try:
+            from .preprocessing import preprocess_rgb_bytes
+        except ImportError as error:
+            with self._model_lock:
+                self._runner = None
+            self._logger.error("Could not import numpy for local inference: %s", error)
+            self._mark_model_unavailable(_local_import_message(error))
             return None, None
 
         pixels = preprocess_rgb_bytes(
