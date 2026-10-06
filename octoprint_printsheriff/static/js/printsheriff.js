@@ -165,8 +165,12 @@ $(function () {
             return style;
         };
 
-        self.showNotice = function (message, level) {
+        self.showNotice = function (message, level, command, commandLabel) {
             var style = self.renderNotice(message, level);
+            if (command) {
+                self.showHostCommandDialog(message, command, commandLabel);
+                return style;
+            }
             new PNotify({
                 title: style.symbol + " PrintSheriff",
                 text: message,
@@ -174,6 +178,124 @@ $(function () {
                 hide: true,
                 delay: 6000
             });
+            return style;
+        };
+
+        self.copyHostCommand = function (command, button) {
+            var onCopied = function () {
+                if (!button) {
+                    return;
+                }
+                button.textContent = "Copied";
+                button.setAttribute("aria-label", "Command copied to clipboard");
+                window.setTimeout(function () {
+                    button.textContent = "Copy command";
+                    button.setAttribute("aria-label", "Copy OpenBLAS install command");
+                }, 2000);
+            };
+            var onFailed = function () {
+                if (button) {
+                    button.textContent = "Copy failed";
+                    button.setAttribute("aria-label", "Copy failed; select the command and copy it manually");
+                }
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(command).then(onCopied).catch(onFailed);
+                return;
+            }
+            var field = document.createElement("textarea");
+            field.value = command;
+            field.setAttribute("readonly", "readonly");
+            field.style.position = "fixed";
+            field.style.left = "-9999px";
+            document.body.appendChild(field);
+            field.select();
+            try {
+                if (document.execCommand("copy")) {
+                    onCopied();
+                } else {
+                    onFailed();
+                }
+            } catch (error) {
+                onFailed();
+            }
+            document.body.removeChild(field);
+        };
+
+        self.showHostCommandDialog = function (message, command, commandLabel) {
+            var existing = document.getElementById("printsheriff-host-command-dialog");
+            if (existing) {
+                existing.remove();
+            }
+
+            var overlay = document.createElement("div");
+            overlay.id = "printsheriff-host-command-dialog";
+            overlay.className = "printsheriff-host-command-overlay";
+            overlay.setAttribute("role", "dialog");
+            overlay.setAttribute("aria-modal", "true");
+            overlay.setAttribute("aria-labelledby", "printsheriff-host-command-title");
+            overlay.setAttribute("aria-describedby", "printsheriff-host-command-message");
+
+            var dialog = document.createElement("div");
+            dialog.className = "printsheriff-host-command-dialog";
+
+            var title = document.createElement("h3");
+            title.id = "printsheriff-host-command-title";
+            title.textContent = commandLabel || "Install OpenBLAS on this host";
+
+            var body = document.createElement("p");
+            body.id = "printsheriff-host-command-message";
+            body.textContent = message;
+
+            var hint = document.createElement("p");
+            hint.className = "printsheriff-host-command-hint";
+            hint.textContent = "Copy this command, run it in a terminal on the OctoPrint host, then restart OctoPrint. PrintSheriff will not collect a password or run the command from the browser.";
+
+            var commandBox = document.createElement("pre");
+            commandBox.className = "printsheriff-host-command";
+            commandBox.textContent = command;
+
+            var actions = document.createElement("div");
+            actions.className = "printsheriff-host-command-actions";
+
+            var copyButton = document.createElement("button");
+            copyButton.type = "button";
+            copyButton.className = "btn btn-primary";
+            copyButton.textContent = "Copy command";
+            copyButton.setAttribute("aria-label", "Copy OpenBLAS install command");
+            copyButton.addEventListener("click", function () {
+                self.copyHostCommand(command, copyButton);
+            });
+
+            var closeButton = document.createElement("button");
+            closeButton.type = "button";
+            closeButton.className = "btn";
+            closeButton.textContent = "Close";
+            closeButton.addEventListener("click", function () {
+                overlay.remove();
+            });
+
+            overlay.addEventListener("click", function (event) {
+                if (event.target === overlay) {
+                    overlay.remove();
+                }
+            });
+            overlay.addEventListener("keydown", function (event) {
+                if (event.key === "Escape") {
+                    overlay.remove();
+                }
+            });
+
+            actions.appendChild(copyButton);
+            actions.appendChild(closeButton);
+            dialog.appendChild(title);
+            dialog.appendChild(body);
+            dialog.appendChild(hint);
+            dialog.appendChild(commandBox);
+            dialog.appendChild(actions);
+            overlay.appendChild(dialog);
+            document.body.appendChild(overlay);
+            copyButton.focus();
         };
 
         self.onAfterBinding = function () {
@@ -185,6 +307,13 @@ $(function () {
                 }
                 if (response.notice) {
                     self.renderNotice(response.notice, response.notice_level);
+                    if (response.command) {
+                        self.showHostCommandDialog(
+                            response.notice,
+                            response.command,
+                            response.command_label
+                        );
+                    }
                 }
             });
         };
@@ -259,7 +388,7 @@ $(function () {
             }
 
             if (data.type === "notice") {
-                self.showNotice(data.message, data.level);
+                self.showNotice(data.message, data.level, data.command, data.command_label);
             }
         };
     }

@@ -40,12 +40,13 @@ LAST_EXTRUSION_CAPTURE_MIN_INTERVAL_SECONDS = 3.0
 # A G0/G1/G2/G3 line that is actually depositing filament, e.g. "G1 X10 Y20 E1.234 F1500".
 _EXTRUSION_MOVE_RE = re.compile(r"\bE-?[0-9]*\.?[0-9]+")
 
-# pip cannot install system packages, so surface a clear fix instead of numpy's raw traceback.
+# pip cannot install system packages; the UI copies this command instead of collecting sudo.
+OPENBLAS_INSTALL_COMMAND = "sudo apt-get update && sudo apt-get install -y libopenblas0-pthread"
 _NUMPY_IMPORT_HINT = (
     "Could not import numpy. On Raspberry Pi/OctoPi this is usually a missing system "
-    "OpenBLAS library. Install it and restart OctoPrint:\n"
-    "  sudo apt-get update && sudo apt-get install -y libopenblas0-pthread"
-)
+    "OpenBLAS library. Install it in a terminal on this host, then restart OctoPrint:\n"
+    "  {0}"
+).format(OPENBLAS_INSTALL_COMMAND)
 
 
 def _numpy_import_message(exc):
@@ -53,10 +54,14 @@ def _numpy_import_message(exc):
     return "{0}\nOriginal error: {1}".format(_NUMPY_IMPORT_HINT, exc)
 
 
+def _is_numpy_import_error(exc):
+    text = str(exc).lower()
+    return "numpy" in text or "openblas" in text
+
+
 def _local_import_message(exc):
     """Explain a failed local-inference import without taking down the whole plugin."""
-    text = str(exc).lower()
-    if "numpy" in text or "openblas" in text:
+    if _is_numpy_import_error(exc):
         return _numpy_import_message(exc)
     return "Could not import local inference dependencies: {0}".format(exc)
 
@@ -97,6 +102,8 @@ class PrintSheriffPlugin(
         # fire (e.g. after a headless restart), so the last one is cached for on_api_get.
         self._last_notice = None
         self._last_notice_level = "info"
+        self._last_notice_command = None
+        self._last_notice_command_label = None
         self._last_status = None
         # Real-time capture loop: self-driven webcam snapshots instead of waiting on timelapse
         # CAPTURE_DONE events. Only used in local inference mode.
@@ -352,7 +359,7 @@ class PrintSheriffPlugin(
             except ImportError as error:
                 self._runner = None
                 self._logger.error("Could not import local inference dependencies: %s", error)
-                self._mark_model_unavailable(_local_import_message(error))
+                self._mark_import_unavailable(error)
                 return
             except Exception as error:
                 self._runner = None
@@ -398,9 +405,24 @@ class PrintSheriffPlugin(
         runner.predict(pixels)
         return (time.perf_counter() - start) * 1000
 
-    def _mark_model_unavailable(self, message):
+    def _mark_model_unavailable(self, message, **notice_kwargs):
         self._logger.warning(message)
-        self._send_notice(message + " Detection is paused until a model is available.")
+        self._send_notice(
+            message + " Detection is paused until a model is available.",
+            **notice_kwargs
+        )
+
+    def _mark_import_unavailable(self, error):
+        message = _local_import_message(error)
+        if _is_numpy_import_error(error):
+            self._mark_model_unavailable(
+                message,
+                level="warning",
+                command=OPENBLAS_INSTALL_COMMAND,
+                command_label="Install OpenBLAS on this host",
+            )
+            return
+        self._mark_model_unavailable(message)
 
     def _check_server_connection_async(self):
         threading.Thread(
@@ -588,7 +610,7 @@ class PrintSheriffPlugin(
             with self._model_lock:
                 self._runner = None
             self._logger.error("Could not import numpy for local inference: %s", error)
-            self._mark_model_unavailable(_local_import_message(error))
+            self._mark_import_unavailable(error)
             return None, None
 
         pixels = preprocess_rgb_bytes(
@@ -790,12 +812,16 @@ class PrintSheriffPlugin(
         self._last_status = payload
         self._plugin_manager.send_plugin_message(self._identifier, payload)
 
-    def _send_notice(self, message, level="info"):
+    def _send_notice(self, message, level="info", command=None, command_label=None):
         self._last_notice = message
         self._last_notice_level = level
-        self._plugin_manager.send_plugin_message(
-            self._identifier, {"type": "notice", "message": message, "level": level}
-        )
+        self._last_notice_command = command
+        self._last_notice_command_label = command_label
+        payload = {"type": "notice", "message": message, "level": level}
+        if command:
+            payload["command"] = command
+            payload["command_label"] = command_label or "Run this command on the OctoPrint host"
+        self._plugin_manager.send_plugin_message(self._identifier, payload)
 
     # ------------------------------------------------------------------ simple api
 
@@ -807,6 +833,8 @@ class PrintSheriffPlugin(
             {
                 "notice": self._last_notice,
                 "notice_level": self._last_notice_level,
+                "command": self._last_notice_command,
+                "command_label": self._last_notice_command_label,
                 "status": self._last_status,
             }
         )
