@@ -42,16 +42,9 @@ _EXTRUSION_MOVE_RE = re.compile(r"\bE-?[0-9]*\.?[0-9]+")
 
 # pip cannot install system packages; the UI copies this command instead of collecting sudo.
 OPENBLAS_INSTALL_COMMAND = "sudo apt-get update && sudo apt-get install -y libopenblas0-pthread"
-_NUMPY_IMPORT_HINT = (
-    "Could not import numpy. On Raspberry Pi/OctoPi this is usually a missing system "
-    "OpenBLAS library. Install it in a terminal on this host, then restart OctoPrint:\n"
-    "  {0}"
-).format(OPENBLAS_INSTALL_COMMAND)
-
-
-def _numpy_import_message(exc):
-    """Return the OpenBLAS install hint for a failed numpy import."""
-    return "{0}\nOriginal error: {1}".format(_NUMPY_IMPORT_HINT, exc)
+OPENBLAS_MISSING_MESSAGE = (
+    "Local inference needs OpenBLAS. SSH into this machine, install it, then restart OctoPrint."
+)
 
 
 def _is_numpy_import_error(exc):
@@ -62,8 +55,66 @@ def _is_numpy_import_error(exc):
 def _local_import_message(exc):
     """Explain a failed local-inference import without taking down the whole plugin."""
     if _is_numpy_import_error(exc):
-        return _numpy_import_message(exc)
+        return OPENBLAS_MISSING_MESSAGE
     return "Could not import local inference dependencies: {0}".format(exc)
+
+
+def _ssh_user():
+    """Return the OS account OctoPrint is running as, for SSH instructions."""
+    try:
+        import pwd
+
+        name = pwd.getpwuid(os.getuid()).pw_name
+        if name:
+            return name
+    except Exception:
+        pass
+    return os.environ.get("USER") or os.environ.get("LOGNAME") or "pi"
+
+
+def _host_without_port(host):
+    if not host:
+        return None
+    if host.startswith("["):
+        return host.split("]")[0].lstrip("[") or None
+    return host.split(":")[0] or None
+
+
+def _request_host():
+    """Return the host the browser used, without a port."""
+    try:
+        return _host_without_port(flask.request.host)
+    except RuntimeError:
+        return None
+
+
+def _ssh_host():
+    """Return a hostname or LAN IPv4 address for SSH instructions."""
+    request_host = _request_host()
+    if request_host and request_host not in ("localhost", "127.0.0.1", "::1"):
+        return request_host
+    try:
+        import socket
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("1.1.1.1", 80))
+            address = sock.getsockname()[0]
+        finally:
+            sock.close()
+        if address and not address.startswith("127."):
+            return address
+    except Exception:
+        pass
+    try:
+        import socket
+
+        hostname = socket.gethostname()
+        if hostname:
+            return hostname
+    except Exception:
+        pass
+    return request_host
 
 
 class PrintSheriffPlugin(
@@ -104,6 +155,8 @@ class PrintSheriffPlugin(
         self._last_notice_level = "info"
         self._last_notice_command = None
         self._last_notice_command_label = None
+        self._last_notice_ssh_user = None
+        self._last_notice_ssh_host = None
         self._last_status = None
         # Real-time capture loop: self-driven webcam snapshots instead of waiting on timelapse
         # CAPTURE_DONE events. Only used in local inference mode.
@@ -415,11 +468,14 @@ class PrintSheriffPlugin(
     def _mark_import_unavailable(self, error):
         message = _local_import_message(error)
         if _is_numpy_import_error(error):
-            self._mark_model_unavailable(
+            self._logger.warning(message)
+            self._send_notice(
                 message,
                 level="warning",
                 command=OPENBLAS_INSTALL_COMMAND,
-                command_label="Install OpenBLAS on this host",
+                command_label="Install OpenBLAS",
+                ssh_user=_ssh_user(),
+                ssh_host=_ssh_host(),
             )
             return
         self._mark_model_unavailable(message)
@@ -812,15 +868,29 @@ class PrintSheriffPlugin(
         self._last_status = payload
         self._plugin_manager.send_plugin_message(self._identifier, payload)
 
-    def _send_notice(self, message, level="info", command=None, command_label=None):
+    def _send_notice(
+        self,
+        message,
+        level="info",
+        command=None,
+        command_label=None,
+        ssh_user=None,
+        ssh_host=None,
+    ):
         self._last_notice = message
         self._last_notice_level = level
         self._last_notice_command = command
         self._last_notice_command_label = command_label
+        self._last_notice_ssh_user = ssh_user
+        self._last_notice_ssh_host = ssh_host
         payload = {"type": "notice", "message": message, "level": level}
         if command:
             payload["command"] = command
             payload["command_label"] = command_label or "Run this command on the OctoPrint host"
+            if ssh_user:
+                payload["ssh_user"] = ssh_user
+            if ssh_host:
+                payload["ssh_host"] = ssh_host
         self._plugin_manager.send_plugin_message(self._identifier, payload)
 
     # ------------------------------------------------------------------ simple api
@@ -835,6 +905,8 @@ class PrintSheriffPlugin(
                 "notice_level": self._last_notice_level,
                 "command": self._last_notice_command,
                 "command_label": self._last_notice_command_label,
+                "ssh_user": self._last_notice_ssh_user,
+                "ssh_host": _request_host() or self._last_notice_ssh_host,
                 "status": self._last_status,
             }
         )

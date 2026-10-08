@@ -50,9 +50,9 @@ pip install https://github.com/xeonqq/octoprint_printsheriff/archive/master.zip
 
 On Raspberry Pi / OctoPi, `numpy` is installed from piwheels and dynamically links against the
 system OpenBLAS library. If local inference cannot import numpy because
-`libopenblas.so.0` is missing, PrintSheriff shows a dialog with this command and a copy
-button. Run it in a terminal on the OctoPrint host (the plugin will not collect a password
-or run it from the browser):
+`libopenblas.so.0` is missing, PrintSheriff shows a short dialog with the host SSH user/IP
+and copy buttons. SSH in from another computer, then run this on the OctoPrint host (the
+plugin will not collect a password or run it from the browser):
 
 ```bash
 sudo apt-get update && sudo apt-get install -y libopenblas0-pthread

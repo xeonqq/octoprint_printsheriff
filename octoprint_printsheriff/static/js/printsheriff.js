@@ -165,10 +165,11 @@ $(function () {
             return style;
         };
 
-        self.showNotice = function (message, level, command, commandLabel) {
+        self.showNotice = function (message, level, extras) {
+            extras = extras || {};
             var style = self.renderNotice(message, level);
-            if (command) {
-                self.showHostCommandDialog(message, command, commandLabel);
+            if (extras.command) {
+                self.showHostCommandDialog(message, extras);
                 return style;
             }
             new PNotify({
@@ -188,9 +189,10 @@ $(function () {
                 }
                 button.textContent = "Copied";
                 button.setAttribute("aria-label", "Command copied to clipboard");
+                var original = button.getAttribute("data-original-label") || "Copy";
                 window.setTimeout(function () {
-                    button.textContent = "Copy command";
-                    button.setAttribute("aria-label", "Copy OpenBLAS install command");
+                    button.textContent = original;
+                    button.setAttribute("aria-label", original);
                 }, 2000);
             };
             var onFailed = function () {
@@ -222,7 +224,42 @@ $(function () {
             document.body.removeChild(field);
         };
 
-        self.showHostCommandDialog = function (message, command, commandLabel) {
+        self.appendCommandStep = function (dialog, heading, command, copyLabel) {
+            var step = document.createElement("div");
+            step.className = "printsheriff-host-command-step";
+
+            var label = document.createElement("p");
+            label.className = "printsheriff-host-command-step-title";
+            label.textContent = heading;
+
+            var row = document.createElement("div");
+            row.className = "printsheriff-host-command-row";
+
+            var commandBox = document.createElement("pre");
+            commandBox.className = "printsheriff-host-command";
+            commandBox.textContent = command;
+
+            var copyButton = document.createElement("button");
+            copyButton.type = "button";
+            copyButton.className = "btn";
+            copyButton.textContent = copyLabel;
+            copyButton.setAttribute("data-original-label", copyLabel);
+            copyButton.setAttribute("aria-label", copyLabel);
+            copyButton.addEventListener("click", function () {
+                self.copyHostCommand(command, copyButton);
+            });
+
+            row.appendChild(commandBox);
+            row.appendChild(copyButton);
+            step.appendChild(label);
+            step.appendChild(row);
+            dialog.appendChild(step);
+            return copyButton;
+        };
+
+        self.showHostCommandDialog = function (message, extras) {
+            extras = extras || {};
+            var command = extras.command;
             var existing = document.getElementById("printsheriff-host-command-dialog");
             if (existing) {
                 existing.remove();
@@ -241,31 +278,36 @@ $(function () {
 
             var title = document.createElement("h3");
             title.id = "printsheriff-host-command-title";
-            title.textContent = commandLabel || "Install OpenBLAS on this host";
+            title.textContent = extras.commandLabel || "Install OpenBLAS";
 
             var body = document.createElement("p");
             body.id = "printsheriff-host-command-message";
             body.textContent = message;
 
+            dialog.appendChild(title);
+            dialog.appendChild(body);
+
+            var sshUser = extras.sshUser || "pi";
+            var sshHost = extras.sshHost;
+            var sshCommand = sshHost ? ("ssh " + sshUser + "@" + sshHost) : ("ssh " + sshUser + "@<octoprint-ip>");
+            var sshHeading = sshHost
+                ? "1. From another computer, SSH in as " + sshUser + ":"
+                : "1. From another computer, SSH in as " + sshUser + " (use this machine's IP):";
+            var firstCopy = self.appendCommandStep(dialog, sshHeading, sshCommand, "Copy SSH");
+            self.appendCommandStep(
+                dialog,
+                "2. Then install OpenBLAS and restart OctoPrint:",
+                command,
+                "Copy install"
+            );
+
             var hint = document.createElement("p");
             hint.className = "printsheriff-host-command-hint";
-            hint.textContent = "Copy this command, run it in a terminal on the OctoPrint host, then restart OctoPrint. PrintSheriff will not collect a password or run the command from the browser.";
-
-            var commandBox = document.createElement("pre");
-            commandBox.className = "printsheriff-host-command";
-            commandBox.textContent = command;
+            hint.textContent = "Enter the SSH and sudo passwords in that terminal. PrintSheriff will not collect a password or run these commands from the browser.";
+            dialog.appendChild(hint);
 
             var actions = document.createElement("div");
             actions.className = "printsheriff-host-command-actions";
-
-            var copyButton = document.createElement("button");
-            copyButton.type = "button";
-            copyButton.className = "btn btn-primary";
-            copyButton.textContent = "Copy command";
-            copyButton.setAttribute("aria-label", "Copy OpenBLAS install command");
-            copyButton.addEventListener("click", function () {
-                self.copyHostCommand(command, copyButton);
-            });
 
             var closeButton = document.createElement("button");
             closeButton.type = "button";
@@ -274,6 +316,8 @@ $(function () {
             closeButton.addEventListener("click", function () {
                 overlay.remove();
             });
+            actions.appendChild(closeButton);
+            dialog.appendChild(actions);
 
             overlay.addEventListener("click", function (event) {
                 if (event.target === overlay) {
@@ -286,16 +330,9 @@ $(function () {
                 }
             });
 
-            actions.appendChild(copyButton);
-            actions.appendChild(closeButton);
-            dialog.appendChild(title);
-            dialog.appendChild(body);
-            dialog.appendChild(hint);
-            dialog.appendChild(commandBox);
-            dialog.appendChild(actions);
             overlay.appendChild(dialog);
             document.body.appendChild(overlay);
-            copyButton.focus();
+            firstCopy.focus();
         };
 
         self.onAfterBinding = function () {
@@ -308,11 +345,12 @@ $(function () {
                 if (response.notice) {
                     self.renderNotice(response.notice, response.notice_level);
                     if (response.command) {
-                        self.showHostCommandDialog(
-                            response.notice,
-                            response.command,
-                            response.command_label
-                        );
+                        self.showHostCommandDialog(response.notice, {
+                            command: response.command,
+                            commandLabel: response.command_label,
+                            sshUser: response.ssh_user,
+                            sshHost: response.ssh_host
+                        });
                     }
                 }
             });
@@ -388,7 +426,12 @@ $(function () {
             }
 
             if (data.type === "notice") {
-                self.showNotice(data.message, data.level, data.command, data.command_label);
+                self.showNotice(data.message, data.level, {
+                    command: data.command,
+                    commandLabel: data.command_label,
+                    sshUser: data.ssh_user,
+                    sshHost: data.ssh_host
+                });
             }
         };
     }
