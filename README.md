@@ -152,6 +152,9 @@ training-data collection:
 | Help improve the model | `false` | Send sampled frames for retraining (opt-in). |
 | Upload every Nth frame | `5` | Regular sampling interval for uploads. |
 | Uncertainty margin | `0.2` | Band around the threshold that always uploads. |
+| Real-time capture | `true` | Poll the webcam on a timer instead of relying on timelapse captures. |
+| Minimum capture interval (seconds) | `30` | Timer-based capture cadence for real-time detection. |
+| Run when idle | `false` | Keep the real-time loop running between prints. |
 
 A good frame resets the consecutive count, so the warning is sent once for each continuous failure
 sequence.
