@@ -203,6 +203,14 @@ class PrintSheriffPlugin(
             {"type": "wizard", "custom_bindings": False},
         ]
 
+    def is_template_autoescaped(self):
+        # Our templates are pure static HTML (all interactivity goes through knockout data-bind,
+        # no Jinja variables at all), so enabling Jinja autoescaping is safe and silences the
+        # OctoPrint warning about plugin templates not being autoescaped. Required before
+        # OctoPrint 2.1.0, which enforces autoescaping globally.
+        # See https://faq.octoprint.org/plugin-autoescape
+        return True
+
     def get_assets(self):
         return {
             "js": ["js/printsheriff.js"],
